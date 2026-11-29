@@ -52,6 +52,29 @@ TIMESTAMP_THRESHOLD_IN_DECISECOND = 3_600_000  # Threshold for target timestamp 
 # If your points need trans from gcj02 to wgs84 coordinate which use by Mapbox
 TRANS_GCJ02_TO_WGS84 = True
 
+REQUEST_TIMEOUT = (10, 30)
+MAX_REQUEST_RETRIES = 3
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+def _request_with_retry(request_fn, url, **kwargs):
+    kwargs.setdefault("timeout", REQUEST_TIMEOUT)
+    last_response = None
+    for attempt in range(MAX_REQUEST_RETRIES):
+        try:
+            response = request_fn(url, **kwargs)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            if attempt == MAX_REQUEST_RETRIES - 1:
+                raise
+            time.sleep(2**attempt)
+            continue
+        if response.ok or response.status_code not in RETRYABLE_STATUS_CODES:
+            return response
+        last_response = response
+        if attempt < MAX_REQUEST_RETRIES - 1:
+            time.sleep(2**attempt)
+    return last_response
+
 
 def login(session, mobile, password):
     headers = {
@@ -59,43 +82,53 @@ def login(session, mobile, password):
         "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
     }
     data = {"mobile": mobile, "password": password}
-    r = session.post(LOGIN_API, headers=headers, data=data)
+    r = _request_with_retry(session.post, LOGIN_API, headers=headers, data=data)
     if r.ok:
         token = r.json()["data"]["token"]
         headers["Authorization"] = f"Bearer {token}"
         return session, headers
+    raise RuntimeError(f"Keep login failed with status {r.status_code}")
 
 
 def get_to_download_runs_ids(session, headers, sport_type):
     last_date = 0
     result = []
 
-    while 1:
-        r = session.get(
+    while True:
+        r = _request_with_retry(
+            session.get,
             RUN_DATA_API.format(sport_type=sport_type, last_date=last_date),
             headers=headers,
         )
-        if r.ok:
-            run_logs = r.json()["data"]["records"]
+        if not r.ok:
+            raise RuntimeError(
+                f"Failed to fetch keep {sport_type} list (status={r.status_code})"
+            )
+        payload = r.json()["data"]
+        run_logs = payload["records"]
 
-            for i in run_logs:
-                logs = [j["stats"] for j in i["logs"]]
-                result.extend(k["id"] for k in logs if not k["isDoubtful"])
-            last_date = r.json()["data"]["lastTimestamp"]
-            since_time = datetime.fromtimestamp(last_date // 1000, tz=timezone.utc)
-            print(f"pares keep ids data since {since_time}")
-            time.sleep(1)  # spider rule
-            if not last_date:
-                break
+        for i in run_logs:
+            logs = [j["stats"] for j in i["logs"]]
+            result.extend(k["id"] for k in logs if not k["isDoubtful"])
+        next_last_date = payload["lastTimestamp"]
+        since_time = datetime.fromtimestamp(next_last_date // 1000, tz=timezone.utc)
+        print(f"pares keep ids data since {since_time}")
+        time.sleep(1)  # spider rule
+        if not next_last_date or next_last_date == last_date:
+            break
+        last_date = next_last_date
     return result
 
 
 def get_single_run_data(session, headers, run_id, sport_type):
-    r = session.get(
-        RUN_LOG_API.format(sport_type=sport_type, run_id=run_id), headers=headers
+    r = _request_with_retry(
+        session.get,
+        RUN_LOG_API.format(sport_type=sport_type, run_id=run_id),
+        headers=headers,
     )
     if r.ok:
         return r.json()
+    raise RuntimeError(f"Failed to fetch keep run {run_id} (status={r.status_code})")
 
 
 def decode_runmap_data(text, is_geo=False):
@@ -224,10 +257,11 @@ def get_all_keep_tracks(
         os.mkdir(TCX_FOLDER)
     s = requests.Session()
     s, headers = login(s, email, password)
+    old_tracks_ids_set = set(old_tracks_ids)
     tracks = []
     for api in keep_sports_data_api:
         runs = get_to_download_runs_ids(s, headers, api)
-        runs = [run for run in runs if run.split("_")[1] not in old_tracks_ids]
+        runs = [run for run in runs if run.split("_")[1] not in old_tracks_ids_set]
         print(f"{len(runs)} new keep {api} data to generate")
         old_gpx_ids = []
         if with_gpx:
@@ -248,7 +282,8 @@ def get_all_keep_tracks(
                 track = parse_raw_data_to_nametuple(
                     run_data, old_gpx_ids, old_tcx_ids, with_gpx, with_tcx
                 )
-                tracks.append(track)
+                if track:
+                    tracks.append(track)
             except Exception as e:
                 print(f"Something wrong paring keep id {run}: " + str(e))
     return tracks
