@@ -22,15 +22,12 @@ def parse_timedelta(s):
     return datetime.timedelta(days=days, hours=h, minutes=m, seconds=sec)
 
 
-def restore_db():
-    db_path = "run_page/data.db"
-
+def restore_db(db_path="run_page/data.db", json_path="src/static/activities.json"):
     if os.path.exists(db_path):
         os.remove(db_path)
 
     session = init_db(db_path)
 
-    json_path = "src/static/activities.json"
     with open(json_path, "r") as f:
         data = json.load(f)
 

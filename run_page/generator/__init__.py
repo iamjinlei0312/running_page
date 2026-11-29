@@ -14,7 +14,11 @@ from synced_data_file_logger import save_synced_data_file_list
 
 from .db import Activity, init_db, update_or_create_activity
 
-IGNORE_BEFORE_SAVING = os.getenv("IGNORE_BEFORE_SAVING", False)
+IGNORE_BEFORE_SAVING = os.getenv("IGNORE_BEFORE_SAVING", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
 
 
 # Bounding box spread threshold (degrees) for indoor activity detection.
@@ -221,6 +225,16 @@ class Generator:
         print("Syncing tracks '+' means new track '.' means update tracks")
         synced_files = []
         for t in app_tracks:
+            if (
+                IGNORE_BEFORE_SAVING
+                and getattr(t, "map", None)
+                and t.map.summary_polyline
+            ):
+                filtered = filter_out(t.map.summary_polyline) or ""
+                if hasattr(t.map, "_replace") and hasattr(t, "_replace"):
+                    t = t._replace(map=t.map._replace(summary_polyline=filtered))
+                else:
+                    t.map.summary_polyline = filtered
             created = update_or_create_activity(self.session, t)
             if created:
                 sys.stdout.write("+")
