@@ -12,6 +12,7 @@ on:
       - run_page/nike_to_strava_sync.py
       - run_page/strava_sync.py
       - run_page/gen_svg.py
+      - run_page/gen_github_poster_circular.py
       - run_page/garmin_sync.py
       - run_page/coros_sync.py
       - run_page/keep_sync.py
@@ -293,6 +294,34 @@ jobs:
           git add .
           git commit -m 'update new runs' || echo 'nothing to commit'
           git push || echo 'nothing to push'
+
+      - name: Sync Circular SVG to Profile
+        if: env.RUN_TYPE != 'pass'
+        env:
+          PROFILE_REPO_PAT: ${{ secrets.PROFILE_REPO_PAT }}
+        run: |
+          if [ -z "$PROFILE_REPO_PAT" ]; then
+            echo "Error: PROFILE_REPO_PAT secret is missing."
+            exit 1
+          fi
+          uv run --no-project --with github-poster python run_page/gen_github_poster_circular.py
+          if [ ! -f "OUT_FOLDER/json_circular.svg" ]; then
+            echo "Error: OUT_FOLDER/json_circular.svg was not generated."
+            exit 1
+          fi
+          rm -rf profile_repo
+          git clone --depth 1 "https://x-access-token:${PROFILE_REPO_PAT}@github.com/iamjinlei0312/iamjinlei0312.git" profile_repo
+          cp OUT_FOLDER/json_circular.svg profile_repo/apple_health_circular.svg
+          cd profile_repo
+          git config user.name "GitHub Action"
+          git config user.email "action@github.com"
+          git add apple_health_circular.svg
+          if git diff --cached --quiet; then
+            echo "No changes to apple_health_circular.svg"
+          else
+            git commit -m "Update animated circular SVG"
+            git push
+          fi
 
       - name: Set Output
         id: set_output

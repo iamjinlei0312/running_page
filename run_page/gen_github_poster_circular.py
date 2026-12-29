@@ -3,61 +3,87 @@ import os
 import subprocess
 from collections import defaultdict
 
+RUNNING_ACTIVITY_TYPES = {"Run", "VirtualRun"}
 
-def main():
-    # Paths
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def build_daily_running_distances(activities):
+    daily_distance = defaultdict(float)
+    for activity in activities:
+        if activity.get("type") not in RUNNING_ACTIVITY_TYPES:
+            continue
+        start_date_local = activity.get("start_date_local")
+        distance = activity.get("distance")
+        if not start_date_local or distance is None:
+            continue
+        date_str = str(start_date_local).split(" ")[0]
+        distance_km = float(distance) / 1000.0
+        daily_distance[date_str] += distance_km
+    return {date: round(dist, 2) for date, dist in sorted(daily_distance.items())}
+
+
+def compute_year_range(daily_distances):
+    years = [
+        int(date_str[:4])
+        for date_str in daily_distances
+        if len(date_str) >= 4 and date_str[:4].isdigit()
+    ]
+    if not years:
+        raise ValueError("No running activities found to generate circular SVG.")
+    return f"{min(years)}-{max(years)}"
+
+
+def generate_circular_svg(base_dir=None, athlete=None, runner=subprocess.run):
+    if base_dir is None:
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     activities_file = os.path.join(base_dir, "src", "static", "activities.json")
-    json_out_file = os.path.join(base_dir, "github_poster_data.json")
     final_svg_dir = os.path.join(base_dir, "OUT_FOLDER")
+    json_out_file = os.path.join(final_svg_dir, "github_poster_data.json")
     svg_file = os.path.join(final_svg_dir, "json_circular.svg")
 
     if not os.path.exists(activities_file):
-        print("activities.json not found")
-        return
+        raise FileNotFoundError(f"activities.json not found: {activities_file}")
 
-    # Parse activities
-    with open(activities_file, "r") as f:
+    with open(activities_file, "r", encoding="utf-8") as f:
         activities = json.load(f)
 
-    # Group by date
-    daily_distance = defaultdict(float)
-    for activity in activities:
-        if "start_date_local" in activity and "distance" in activity:
-            date_str = activity["start_date_local"].split(" ")[0]
-            distance_km = activity["distance"] / 1000.0
-            daily_distance[date_str] += distance_km
+    out_data = build_daily_running_distances(activities)
+    year_range = compute_year_range(out_data)
 
-    # Write temporary JSON
-    out_data = {date: round(dist, 2) for date, dist in sorted(daily_distance.items())}
-    with open(json_out_file, "w") as f:
+    os.makedirs(final_svg_dir, exist_ok=True)
+    if os.path.exists(svg_file):
+        os.remove(svg_file)
+
+    with open(json_out_file, "w", encoding="utf-8") as f:
         json.dump(out_data, f, indent=2)
 
-    # Run github_poster
-    print("Running github_poster...")
+    print(f"Running github_poster for years {year_range}...")
     cmd = [
         "github_poster",
         "json",
         "--json_file",
         json_out_file,
         "--me",
-        os.environ.get("ATHLETE", "Jinlei"),
+        athlete or os.environ.get("ATHLETE", "Jinlei"),
         "--is-circular",
         "--year",
-        "2016-2026",
+        year_range,
     ]
-    subprocess.run(cmd, cwd=base_dir, check=True)
+    runner(cmd, cwd=base_dir, check=True)
 
-    # Replace "times" with "km" in SVG
-    if os.path.exists(svg_file):
-        with open(svg_file, "r") as f:
-            content = f.read()
-        content = content.replace(" times", " km")
-        with open(svg_file, "w") as f:
-            f.write(content)
-        print(f"Replaced 'times' with 'km' in {svg_file}")
-    else:
-        print(f"Error: {svg_file} not generated.")
+    if not os.path.exists(svg_file):
+        raise FileNotFoundError(f"Error: {svg_file} not generated.")
+
+    with open(svg_file, "r", encoding="utf-8") as f:
+        content = f.read()
+    content = content.replace(" times", " km")
+    with open(svg_file, "w", encoding="utf-8") as f:
+        f.write(content)
+    print(f"Replaced 'times' with 'km' in {svg_file}")
+    return svg_file
+
+
+def main():
+    generate_circular_svg()
 
 
 if __name__ == "__main__":
